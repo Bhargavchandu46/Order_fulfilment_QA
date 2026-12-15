@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Healthcare Order Fulfilment (mock)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px auto; max-width: 1120px; padding: 0 16px; color: #1a1a1a; }
+    h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 28px; }
+    form { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+    label { display: flex; flex-direction: column; font-size: .85rem; gap: 4px; }
+    input, select, button { padding: 6px 8px; font-size: .95rem; }
+    table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: 6px 8px; text-align: left; }
+    #message { margin: 12px 0; min-height: 1.4em; font-weight: 600; }
+    #message.error { color: #b00020; } #message.ok { color: #1b6e2d; }
+    .note { color: #555; font-size: .85rem; }
+  </style>
+</head>
+<body>
+  <h1>Healthcare Order Fulfilment <span class="note">(mock app for QA practice, no real recipient data)</span></h1>
+
+  <h2>Create an order</h2>
+  <form id="order-form">
+    <label>Recipient reference (synthetic) <input id="recipient" data-testid="recipient-ref" maxlength="120" placeholder="DEMO-001" required></label>
+    <label>Item <select id="item" data-testid="item-select"></select></label>
+    <label>Fulfilment channel <select id="channel" data-testid="channel"><option value="PICKUP">Counter pickup</option><option value="HOME_DELIVERY">Home delivery</option><option value="FACILITY_DELIVERY">Facility delivery</option></select></label>
+    <label>Quantity <input id="qty" data-testid="quantity" type="number" min="1" max="180" value="1"></label>
+    <button type="submit" data-testid="create-btn" disabled>Create order</button>
+  </form>
+  <div id="message" data-testid="message" role="status"></div>
+
+  <h2>Active fulfilment orders</h2>
+  <table>
+    <thead><tr><th>Order</th><th>Slot</th><th>Recipient</th><th>Item</th><th>Qty</th><th>Amount</th><th>Channel</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody id="pickup-body" data-testid="pickup-table"></tbody>
+  </table>
+
+  <h2>Inventory</h2>
+  <table>
+    <thead><tr><th>Item</th><th>On hand</th><th>Reserved</th><th>Available</th></tr></thead>
+    <tbody id="stock-body"></tbody>
+  </table>
+
+  <h2>Revenue recognised</h2>
+  <p><strong id="revenue" data-testid="revenue">0.00</strong> <span class="note">(recognised at pickup or confirmed delivery)</span></p>
+
+<script>
+  const money = (cents) => (cents / 100).toFixed(2);
+  // Encode user-controlled text before inserting it into HTML.
+  const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+  const msg = document.getElementById('message');
+  function show(text, kind) { msg.textContent = text; msg.className = kind; }
+
+  async function api(path, options) {
+    const res = await fetch(path, Object.assign({ headers: { 'Content-Type': 'application/json' } }, options));
+    const body = await res.json();
+    return { ok: res.ok, body };
+  }
+
+  async function refresh() {
+    const [inv, shelf, rev] = await Promise.all([
+      api('/api/inventory'), api('/api/orders'), api('/api/reports/revenue'),
+    ]);
+    if (![inv, shelf, rev].every((r) => r.ok)) throw new Error('Could not load healthcare data');
+    const itemSelect = document.getElementById('item');
+    if (!itemSelect.options.length) {
+      inv.body.forEach((d) => itemSelect.add(new Option(`${d.itemName} (${d.sku})`, d.sku)));
+    }
+    document.getElementById('stock-body').innerHTML = inv.body.map((d) =>
+      `<tr data-testid="stock-${d.sku}"><td>${d.itemName}</td>` +
+      `<td data-testid="stock-${d.sku}-onhand">${d.qtyOnHand}</td>` +
+      `<td data-testid="stock-${d.sku}-reserved">${d.qtyReserved}</td>` +
+      `<td data-testid="stock-${d.sku}-available">${d.qtyAvailable}</td></tr>`).join('');
+    document.getElementById('pickup-body').innerHTML = shelf.body.filter(r => ['READY_FOR_PICKUP','READY_FOR_DISPATCH','DISPATCHED'].includes(r.status)).map((r) =>
+      `<tr data-testid="order-row-${r.orderId}"><td>${r.orderId}</td><td>${r.stagingSlot || "—"}</td><td>${escapeHtml(r.recipientRef)}</td>` +
+      `<td>${r.sku}</td><td>${r.quantity}</td><td>${money(r.amountCents)}</td><td>${r.channel}</td><td>${r.status}</td>` +
+      `<td>${r.status === 'READY_FOR_PICKUP' ? `<button data-action="pickup" data-id="${r.orderId}">Pick up</button>` : r.status === 'READY_FOR_DISPATCH' ? `<button data-action="dispatch" data-id="${r.orderId}">Dispatch</button>` : `<button data-action="deliver" data-id="${r.orderId}">Confirm delivery</button>`} ` +
+      `${r.status !== 'DISPATCHED' ? `<button data-action="return-to-stock" data-id="${r.orderId}">Return to stock</button>` : ''}</td></tr>`).join('');
+    document.getElementById('revenue').textContent = money(rev.body.revenueCents);
+  }
+
+  let busy = true;
+  const createButton = document.querySelector('[data-testid="create-btn"]');
+  async function runAction(action) {
+    if (busy) return;
+    busy = true;
+    createButton.disabled = true;
+    try { await action(); }
+    catch { show('Request failed. Refresh before retrying.', 'error'); }
+    finally { busy = false; createButton.disabled = false; }
+  }
+
+  document.getElementById('order-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await runAction(async () => {
+      const { ok, body } = await api('/api/orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipientRef: document.getElementById('recipient').value,
+          sku: document.getElementById('item').value,
+          quantity: Number(document.getElementById('qty').value),
+          channel: document.getElementById('channel').value,
+        }),
+      });
+      show(ok ? `Order ${body.orderId} placed in ${body.stagingSlot}` : body.error, ok ? 'ok' : 'error');
+      await refresh();
+    });
+  });
+
+  document.getElementById('pickup-body').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    await runAction(async () => {
+      const path = btn.dataset.action;
+      const { ok, body } = await api(`/api/orders/${btn.dataset.id}/${path}`, { method: 'POST' });
+      show(ok ? `Order ${body.orderId}: ${body.status}` : body.error, ok ? 'ok' : 'error');
+      await refresh();
+    });
+  });
+
+  refresh().then(() => { busy = false; createButton.disabled = false; })
+    .catch(() => show('Could not load healthcare data. Refresh the page.', 'error'));
+</script>
+</body>
+</html>

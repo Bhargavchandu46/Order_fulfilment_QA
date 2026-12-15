@@ -1,0 +1,24 @@
+{
+  "name": "healthcare-order-fulfilment-qa",
+  "version": "1.0.0",
+  "description": "QA portfolio: simulated healthcare supplies order fulfilment, pickup, delivery, inventory and revenue reconciliation",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "playwright test",
+    "test:api": "playwright test tests/api.spec.js",
+    "test:sql": "playwright test tests/reconciliation.spec.js",
+    "test:ui": "playwright test tests/ui.spec.js",
+    "report": "playwright show-report",
+    "test:smoke": "node scripts/db-smoke.js && node --test scripts/fulfilment-smoke.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "express": "4.21.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}
